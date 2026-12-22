@@ -1,14 +1,16 @@
+import { generate as legacyGenerate } from './legacy-generate.js';
 import { readFile, writeFile, mkdtemp, rename, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { generate } from './generate.js';
 import { snapshotDOM } from './observe.js';
 import { slot, validateCandidate } from './enrichment-validation.js';
 import { runProcess, checkCancelled } from './process.js';
+import { preflight } from './preflight.js';
 import { parseRecording } from './recording-schema.js';
 import { acquireEnrichmentLock } from './enrichment-lock.js';
 import { artifactPaths } from './enrichment-prompt.js';
 
-const actionable = new Set(['goto','navigation','click','fill','select','check','press','assert']);
+const actionable = new Set(['upload','drag','dialog','goto','navigation','click','fill','select','check','press','assert']);
 const shellArg = value => "'" + value.replaceAll("'", "'\\''") + "'";
 const describeFailure = result => result.timedOut ? 'Execution timed out' : result.overflow ? 'Execution output exceeded the limit' : `Exit ${result.code}: ${result.stderr || result.stdout}`;
 export async function invokeAntigravity({workspace,prompt,timeoutMs,signal}) {
@@ -38,9 +40,16 @@ export async function enrichReplay({scriptPath,recordingPath,workspace = process
   if (info.size > 1000000 || (await stat(recordingPath)).size > 2000000) throw new Error('Session is too large; split it into smaller recordings before enrichment');
   await readFile(path.join(workspace,'.agents/agents/assertion-enricher.md'),'utf8').catch(() => {throw new Error('assertion-enricher is not registered in this workspace. Run npm run setup first.');});
   const original = await readFile(scriptPath,'utf8');
-  const recording = parseRecording(JSON.parse(await readFile(recordingPath,'utf8')));
+  let input;
+  try { input = JSON.parse(await readFile(recordingPath,'utf8')); }
+  catch { throw new Error('Invalid recording JSON'); }
+  const recording = parseRecording(input);
   if (recording.errors?.length || recording.events.some(e => e.type === 'unsupported')) throw new Error('Resolve recording errors/manual steps before enrichment');
-  if (generate(recording) !== original) throw new Error('The script must be the unmodified export for this recording. Keep existing edits; enrich a fresh export instead.');
+  if (generate(recording) !== original && !matchesLegacy(recording,original)) throw new Error('The script must be the unmodified export for this recording. Keep existing edits; enrich a fresh export instead.');
+  const readiness = preflight(recording);
+  if (!readiness.ready) throw new Error(readiness.errors.join(', '));
+  const sensitiveFields = recording.events.flatMap(e => e.sensitiveFields || []);
+  const sensitiveParams = recording.events.flatMap(e => e.secretParam ? [e.secretParam.toLowerCase()] : e.sensitiveParams || []);
   const secrets = (recording.requiredEnv || []).map(name => {
     if (process.env[name] === undefined) throw new Error(`Missing environment variable: ${name}`);
     return process.env[name];
@@ -58,7 +67,7 @@ export async function enrichReplay({scriptPath,recordingPath,workspace = process
     const template = generate(recording,{preamble:"import { expect } from '@playwright/test';",afterEvent:(e,index) => actionable.has(e.type) ? slot(index) : ''});
     await writeFile(candidatePath,template,{mode:0o600});
     // Snapshot immediately after each action, allowing a short quiet period for UI updates.
-    const preamble = `const snapshotDOM = ${snapshotDOM.toString()};\nconst observe = async (page, eventIndex) => {\n  if (!page || page.isClosed()) return;\n  await page.waitForTimeout(250);\n  for (const [frameIndex, frame] of page.frames().entries()) {\n    const dom = await frame.evaluate(snapshotDOM);\n    console.log('BROWSER_REPLAY_DOM:' + JSON.stringify({eventIndex,frameIndex,url:frame.url(),dom}));\n  }\n};`;
+    const preamble = `const snapshotDOM = ${snapshotDOM.toString()};\nconst observe = async (page, eventIndex) => {\n  if (!page || page.isClosed()) return;\n  await page.waitForTimeout(250);\n  for (const [frameIndex, frame] of page.frames().entries()) {\n    const dom = await frame.evaluate(snapshotDOM, ${JSON.stringify(sensitiveFields)});\n    const url = new URL(frame.url()); url.username = url.password = '';\n    for (const key of [...url.searchParams.keys()]) if (/password|secret|token|api.?key|authorization|code/i.test(key) || ${JSON.stringify(sensitiveParams)}.includes(key.toLowerCase())) url.searchParams.set(key,'REDACTED');\n    console.log('BROWSER_REPLAY_DOM:' + JSON.stringify({eventIndex,frameIndex,url:url.href,dom}));\n  }\n};`;
     await writeFile(observationScript,generate(recording,{preamble,afterEvent:(e,index) => actionable.has(e.type) ? `await observe(pages.get(${JSON.stringify(e.page)}), ${index});` : ''}),{mode:0o600});
     const env = {...process.env,HEADLESS:'1'};
     const observed = await runProcess(process.execPath,[observationScript],{cwd:workspace,env,timeoutMs:executionTimeoutMs,maxOutput:1000000,signal});
@@ -123,4 +132,9 @@ export async function enrichReplay({scriptPath,recordingPath,workspace = process
   } finally {
     await lock.release();
   }
+}
+
+function matchesLegacy(recording, original) {
+  if (recording.events.some(e => e.alternatives || e.sensitiveFields || e.sensitiveParams || e.kind || (e.env && e.type !== 'fill'))) return false;
+  try { return legacyGenerate(recording) === original; } catch { return false; }
 }

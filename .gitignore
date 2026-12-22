@@ -12,3 +12,5 @@ recordings/
 *.browser-replay-backup
 .assertion-enrichment-*/
 *.enrichment.lock
+
+.browser-replay-run-*/

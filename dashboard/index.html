@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Browser Replay</title>
+<link rel="stylesheet" href="/app.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<aside>
+  <h1><svg aria-hidden="true" width="30" height="30" viewBox="0 0 32 32"><rect width="32" height="32" rx="9" fill="#bafaab"/><path d="M8 14a9 9 0 1 1 1 7M8 8v6h6" fill="none" stroke="#19332f" stroke-width="2.5"/><path d="M14 12l7 5-7 4z" fill="#19332f"/></svg> Browser Replay</h1>
+  <div class="row"><h2>Recordings</h2><button id="refresh" title="Refresh recordings">↻</button></div>
+  <input type="search" id="search" placeholder="Search tests or groups" aria-label="Search tests or groups">
+  <div id="library"></div>
+  <button id="suite">Run selected</button>
+</aside>
+<main>
+  <div id="notice" role="status"></div>
+  <section id="empty"><h2>No recordings yet</h2><p>Record a workflow with <code>record_start</code> and <code>record_stop</code>, or run the local demo.</p><pre>npm run demo:enrich -- --record-only</pre><p>Refresh the library to see the new test.</p></section>
+  <section id="detail" hidden>
+    <div class="row"><div><small id="group"></small><h2 id="title"></h2></div><button class="primary" id="run"><svg width="12" height="12" aria-hidden="true" viewBox="0 0 12 12"><path fill="currentColor" d="M2 1l9 5-9 5z"/></svg> &nbsp; Run test</button></div>
+    <p id="path"></p>
+    <div id="metrics"></div>
+    <div id="readiness"></div>
+    <nav><button data-tab="steps">Steps</button><button data-tab="editor">Edit test</button><button data-tab="history">Run history</button></nav>
+    <section id="steps"></section>
+    <section id="editor" hidden>
+      <form id="editForm">
+        <h3>Library settings</h3>
+        <div class="grid"><label>Display name<input id="name" required maxlength="200"></label><label>Group<input id="collection" maxlength="80"></label></div>
+        <h3>Parameters</h3>
+        <p>Use {{name}} in ordinary inputs or checks. Supply values as a JSON object. Keep credentials in your environment.</p>
+        <div id="fields" class="grid"></div>
+        <label>Values<textarea id="data" rows="3"></textarea></label>
+        <div class="row"><h3>Outcome checks</h3><button id="add" type="button">+ Add check</button></div>
+        <div id="checks"></div>
+        <p>Edits apply to dashboard runs only. Original exports stay unchanged.</p>
+        <button class="primary">Save changes</button>
+      </form>
+    </section>
+    <section id="history" hidden></section>
+    <details id="options"><summary>Replay options</summary>
+      <p>Replays repeat the recorded actions. Images and traces may include private data.</p>
+      <label><input type="checkbox" id="screenshot"> Screenshot on failure</label>
+      <label><input type="checkbox" id="trace"> Capture trace</label>
+      <label><input type="checkbox" id="visual"> Compare final page with baseline</label>
+      <button id="approve">Approve new baseline</button>
+    </details>
+  </section>
+</main>
+</body>
+</html>

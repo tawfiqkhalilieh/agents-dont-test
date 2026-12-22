@@ -11,11 +11,26 @@ test('MCP handshake, tool discovery, recording lifecycle, and error responses', 
   t.after(async () => {await client.close();await rm(dir,{recursive:true,force:true});});
   await client.connect(transport);
   const tools = await client.listTools();
-  assert.equal(tools.tools.length,5);
+  for (const name of ['record_assert','record_validate','record_pause','record_resume','record_recover']) assert(tools.tools.some(t => t.name === name));
   assert(tools.tools.some(tool => tool.name === 'record_enrich'));
   const started = await client.callTool({name:'record_start',arguments:{name:'mcp-test'}});
   assert.equal(JSON.parse(started.content[0].text).active,true);
+  const call = async (name,args={}) => {
+    const response=await client.callTool({name,arguments:args});
+    assert(!response.isError,response.content[0].text);
+    return JSON.parse(response.content[0].text);
+  };
+  assert.equal((await call('record_pause')).phase,'paused');
+  assert.equal((await call('record_resume')).phase,'recording');
+  await call('record_assert',{page:0,kind:'count',selector:'body',expected:1});
   const stopped = await client.callTool({name:'record_stop',arguments:{}});
+  const output=JSON.parse(stopped.content[0].text);
+  const validation=await call('record_validate',{recordingPath:output.recording});
+  assert(validation.ready);
+  assert.deepEqual(validation.warnings,[]);
+  const recovered=await call('record_recover',{journal:output.journal});
+  assert.notEqual(recovered.script,output.script);
+  assert.equal(recovered.events,output.events);
   assert((await readFile(JSON.parse(stopped.content[0].text).script,'utf8')).includes('chromium.launch'));
   const again = await client.callTool({name:'record_stop',arguments:{}});
   assert.equal(again.isError,true);

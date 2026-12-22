@@ -56,7 +56,7 @@ The agent follows this sequence:
 4. `record_assert_text({"page":0,"selector":"[data-testid=confirmation]","text":"Order received"})` to save a verified outcome check.
 5. `record_stop({})` to export the script and disconnect. The external browser stays open.
 
-Only start one recorder for a given task. Start before navigating to the website. The selected browser context's existing tabs, new tabs, frames, and popups are observed. Other browser contexts are not captured. The recorder cannot watch a host's isolated browser if that host does not expose its debugging endpoint.
+Only start one recorder for a given task. Start before navigating to the website. By default, the selected browser context's existing tabs, new tabs, frames and popups are observed. Other browser contexts are not captured. The recorder cannot watch a host's isolated browser if that host does not expose its debugging endpoint.
 
 Without `endpoint`, `record_start` launches a new isolated browser, optionally with `url` and `headless:false`. This mode is useful for manual recording; an agent using another browser will not be observed.
 
@@ -78,13 +78,59 @@ Run scripts from this checkout, where Playwright is installed. When moving a scr
 
 Password inputs, fields marked `data-replay-secret`, and inputs whose names/IDs indicate credentials become required environment variables, such as `REPLAY_SECRET_1`. Sensitive query parameters become separate `REPLAY_URL_SECRET_*` variables. Supply those variables through your environment or secret manager. Missing values fail with the variable name. No secret values are printed by the recorder. Ordinary form values, text assertions, URL paths/fragments, and selectors remain in recordings; automatic redaction is not a complete sensitive-data detector. Output directories and files use restrictive creation permissions and are gitignored.
 
-## What is captured
+## Validate a recording and check outcomes
 
-Clicks, text input and contenteditable changes, select options, checkbox/radio state, Enter/Tab/Escape/arrow keys with modifiers, scroll positions, page navigation, frame interactions, popups, page closure, and explicit text assertions. Consecutive typing/scroll events for the same target are consolidated. Selectors prefer unique test IDs, IDs, names, and accessible labels; open shadow roots are supported.
+New exports validate the recording and check every required environment variable and upload fixture before launching Chromium. `record_stop` includes a `readiness` summary. Check again without launching a browser using `record_validate({"recordingPath":"/project/recordings/test.json"})`. Inspect `ready`, `errors` and `warnings`. An action-only test or a positional selector generates a warning. Missing inputs, manual steps and capture errors block execution. Validation cannot check whether a running website matches the recording.
 
-This is DOM observation, not a recording of the agent's thoughts or its entire tool protocol. It cannot reproduce arbitrary JavaScript evaluations, API-only requests, browser chrome, native dialogs, hover-only workflows, canvas internals, closed shadow roots, or filesystem effects. File selection, drag and drop, and JavaScript dialogs produce explicit manual-step failures instead of pretending the exported script is complete. Custom widgets, unstable DOM selectors, and navigation after long delays can require editing.
+Use `record_assert` during recording. It verifies the current page and appends only successful checks. Both recording and replay retry for five seconds by default. Set `timeoutMs` between 1 and 60000 to change that. Existing `record_assert_text` calls retain exact text matching.
 
-Navigation shortly following a click or keypress becomes a URL checkpoint, so replay does not submit forms twice. Direct navigation becomes `goto`. Since a DOM observer cannot always distinguish delayed application navigation from a separately requested agent navigation, review those transitions in the generated script. Record independent tasks separately. A changed website or starting state can invalidate a recording.
+```text
+record_assert({"page":0,"kind":"contains","selector":"[role=status]","expected":"saved"})
+record_assert({"page":0,"kind":"count","selector":"ul li","expected":1})
+record_assert({"page":0,"kind":"url","expected":"/#saved"})
+```
+
+| Kind | Expected value |
+| --- | --- |
+| `text`, `contains`, `value` | Exact inner text, substring or input value |
+| `visible`, `hidden` | Omit `expected`. Hidden includes an absent target |
+| `checked`, `enabled` | Boolean |
+| `count` | Nonnegative integer |
+| `url` | Absolute HTTP(S) URL or exact path including search and fragment. Omit `selector` |
+
+## Capture controls
+
+- `record_pause({})` ignores interactions until `record_resume({})`. Resume synchronizes open tabs and changed URLs. It cannot reconstruct form or login state changed during the pause. Stopping while paused is supported.
+- `record_recover({"journal":"/project/recordings/test.jsonl"})` exports an interrupted journal to new files. A partial last line sets `truncated`. Malformed earlier lines stop recovery. Review the recovered steps before replay.
+- Limit `record_start` with `tabs:[0,1]` for zero-based page IDs and `domains:["app.example.org"]` for exact hostnames, including frames. Omit filters for all tabs and domains. Filters control event collection, not where the browser may navigate.
+- Configure `sensitiveFields:["memberId"]` for exact field names or IDs and `sensitiveParams:["ticket"]` for case-insensitive query keys. Mark sensitive controls with `data-replay-secret`. Supply a string for a private select, a JSON array of strings for a multiple select and `true` or `false` for a private checkbox.
+- Set `fileUploads:true` to capture a single file per input. Supply the fixture path in the reported `REPLAY_FILE_N` variable. The recording omits file paths and contents. Set `dialogPolicy:"accept"` or `"dismiss"` to handle JavaScript dialogs during capture and replay. Accepting a prompt uses its default response. Unconfigured uploads and dialogs block replay.
+
+The recorder captures clicks, text and contenteditable input, selections, checkbox/radio state, Enter/Tab/Escape/arrow keys with modifiers, scrolling, HTML drag and drop in the same document, navigation, frames, popups, page closure and explicit assertions. Adjacent typing and scroll events are consolidated. It favors unique test IDs and stable attributes, skips common generated IDs and saves exact role/name and label alternatives where available. Replay reports fallback use and fails on ambiguous alternatives. Open shadow roots are supported.
+
+Chromium navigation signals and preceding actions distinguish renderer-initiated URL checkpoints from direct navigation. Review unusual redirects, cross-domain transitions and application-specific routing. Arbitrary JavaScript evaluations, API-only requests, browser chrome, native dialogs, hover-only flows, canvas internals, closed shadow roots and filesystem effects still need manual handling.
+
+## Suites, parameters and reports
+
+Run one or more trusted JSON recordings from the checkout. The runner executes recorded checks. For additional assertions added directly to a JavaScript export, including Flash enrichment, run that script with Node.
+
+```sh
+npm run replay -- recordings/checkout.json recordings/search.json
+npm run replay -- recordings/checkout.json --data customers.json --base-url http://127.0.0.1:4173
+npm run replay -- recordings/checkout.json --screenshot --trace
+```
+
+Use `{{customer}}` in ordinary fill values, selected options and string assertion expectations. Supply a JSON object or an array such as `[{"customer":"Ada"},{"customer":"Grace"}]`. Store credentials in the environment. The optional base URL replaces the first recorded origin in matching navigations and absolute URL checks. Every case and row is checked before the first browser launches. Runs execute sequentially in fresh contexts with a two-minute limit per case. Failure returns a nonzero exit code.
+
+Each run writes `report.json`, `report.html`, `junit.xml` and individual step reports under `.browser-replay/runs/<id>/`. Set `--output` to choose another parent. The reports include timings, fallback use and failure categories. For a standalone export set `REPLAY_REPORT_DIR` and optionally `REPLAY_SCREENSHOT=1` or `REPLAY_TRACE=1`. Keep artifacts private. Screenshots, traces and visual comparisons are opt-in and may expose page data and credentials.
+
+For visual regression tests run once with `--approve-baseline` to save or replace the final full-page screenshot of the last open tab. Use `--visual` to compare against it. Missing or different PNGs fail the run. Baselines are keyed by recording path and dataset index under `.browser-replay/baselines` or `--baselines`. Keep the environment, paths and dataset order stable. Review changes before replacing a baseline.
+
+## Local dashboard
+
+Run `npm run dashboard` and open [the dashboard](http://127.0.0.1:4174). Override `PORT` or `BROWSER_REPLAY_OUTPUT` as needed. For a sample, run `npm run demo:enrich -- --record-only` first and keep `npm run demo:serve` running in another terminal.
+
+Search and group recordings, edit display names, parameterize fields, add checks after steps and run selected tests together. Run history shows pass rates, mixed outcomes, failing steps and optional captured artifacts. Dashboard edits live in `.browser-replay/library.json` and apply to dashboard runs only. Original recordings and scripts remain untouched. Use only trusted local recordings and resettable test targets. A replay repeats side effects.
 
 ## Add assertions with a Flash subagent
 
@@ -109,7 +155,7 @@ Enrichment performs these steps:
 4. Validate that only assertion slots changed, then independently execute `node candidate.mjs` with `HEADLESS=1`. The agent is instructed to verify once too. On failure, supply bounded error output for correction, up to three attempts. Retries cannot remove previously validated matcher types/counts to make failures disappear.
 5. Publish only a verified candidate. Keep an original backup, DOM evidence, and attempt report under a private `.assertion-enrichment-*` directory alongside the script. Failure preserves the original and writes diagnostics. A per-script heartbeat lock prevents concurrent enrichment. Active locks refresh every 10 seconds; abandoned `.enrichment.lock` directories recover automatically after 60 seconds without a heartbeat. Locks are released on normal exit. Legacy regular-file locks from older versions have no owner metadata, so they are conservatively recovered after 15 minutes. Do not manually delete an active lock.
 
-Imported recordings are validated before replay, including event types, page references, secret variable declarations, and values used in generated code. The server rejects overlapping recording transitions and permits only one enrichment at a time. `record_status` exposes the recorder phase: `idle`, `starting`, `recording`, or `stopping`.
+Imported recordings are validated before replay, including event types, page references, secret variable declarations, and values used in generated code. The server rejects overlapping recording transitions and permits only one enrichment at a time. `record_status` exposes the recorder phase: `idle`, `starting`, `recording`, `paused` or `stopping`.
 
 MCP request cancellation and server shutdown cancel enrichment; the standalone enrichment commands also handle SIGINT/SIGTERM. Cancellation preserves the original script until publication and releases the session lock. On POSIX, cancellation and timeouts terminate the child process group, including browser descendants; Windows currently terminates only the direct child. A report becomes `verified` only after the script is published. If final report writing fails after publication, the returned result includes a warning; inspect the published script and retained backup before retrying.
 
@@ -138,6 +184,6 @@ The live demo uses `http://127.0.0.1:4173/` and writes raw, recording, and enric
 npm test
 ```
 
-Integration tests run Chromium, record real interactions, execute the exported scripts, and verify the resulting requests. Coverage includes forms, credential redaction, frames, popups, external CDP clients, MCP protocol lifecycle, and configuration preservation. A GitHub Actions template is provided at `ci/github-actions.yml`. Copy it to `.github/workflows/test.yml` using credentials with workflow permission to enable CI. The development token could not install workflows.
+Integration tests run Chromium, record real interactions, execute the exported scripts, and verify the resulting requests. Coverage includes forms, credential redaction, frames, popups, external CDP clients, MCP protocol lifecycle, and configuration preservation. The GitHub Actions workflow in `.github/workflows/test.yml` runs the suite on pushes and pull requests.
 
 Source: `capture.js` installs browser observers; `recorder.js` manages sessions/journals; `generate.js` emits JavaScript; `server.js` exposes the MCP tools. Generated scripts are ordinary files: check useful recordings into your own test suite after reviewing their data and adding assertions.
